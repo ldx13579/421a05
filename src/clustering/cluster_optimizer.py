@@ -6,12 +6,20 @@
 
 import pandas as pd
 import numpy as np
+import os
+import traceback
 from typing import Optional, List, Dict, Any, Tuple
-import matplotlib.pyplot as plt
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score, silhouette_samples
-from src.config import CLUSTERING_CONFIG, PLOT_CONFIG, FIGURES_DIR
-import os
+from src.config import (
+    CLUSTERING_CONFIG, PLOT_CONFIG, FIGURES_DIR, 
+    MATPLOTLIB_AVAILABLE, safe_save_figure
+)
+
+try:
+    import matplotlib.pyplot as plt
+except ImportError:
+    plt = None
 
 
 class ClusterOptimizer:
@@ -217,74 +225,96 @@ class ClusterOptimizer:
         
         return normalized
     
-    def plot_elbow_method(self, save_path: Optional[str] = None) -> None:
+    def plot_elbow_method(self, save_path: Optional[str] = None) -> bool:
         """
-        绘制手肘法图
+        绘制手肘法图（带安全处理）
         
         参数:
             save_path: 保存路径，为None则使用默认路径
+            
+        返回:
+            是否绘制成功
         """
         if not self.elbow_scores:
-            raise ValueError("请先调用calculate_elbow_scores方法")
+            print("警告: 请先调用calculate_elbow_scores方法")
+            return False
         
-        ks = sorted(self.elbow_scores.keys())
-        sse_values = [self.elbow_scores[k] for k in ks]
+        if not MATPLOTLIB_AVAILABLE or plt is None:
+            print("提示: Matplotlib不可用，跳过手肘法图绘制")
+            return False
         
-        plt.figure(figsize=PLOT_CONFIG['figure_size'], dpi=PLOT_CONFIG['dpi'])
-        plt.plot(ks, sse_values, 'bo-', linewidth=2, markersize=8)
-        plt.xlabel('聚类数 (K)', fontsize=12)
-        plt.ylabel('簇内平方和 (SSE)', fontsize=12)
-        plt.title('手肘法确定最优聚类数', fontsize=14, fontweight='bold')
-        plt.grid(True, alpha=0.3)
-        plt.xticks(ks)
-        
-        if self.optimal_k and self.optimal_k in self.elbow_scores:
-            plt.axvline(x=self.optimal_k, color='r', linestyle='--', 
-                       label=f'最优K={self.optimal_k}')
-            plt.legend()
-        
-        if save_path is None:
-            save_path = os.path.join(FIGURES_DIR, 'elbow_method.png')
-        
-        plt.savefig(save_path, bbox_inches='tight', dpi=PLOT_CONFIG['dpi'])
-        plt.close()
-        
-        print(f"手肘法图已保存至: {save_path}")
+        try:
+            ks = sorted(self.elbow_scores.keys())
+            sse_values = [self.elbow_scores[k] for k in ks]
+            
+            plt.figure(figsize=PLOT_CONFIG['figure_size'], dpi=PLOT_CONFIG['dpi'])
+            plt.plot(ks, sse_values, 'bo-', linewidth=2, markersize=8)
+            plt.xlabel('Number of Clusters (K)', fontsize=12)
+            plt.ylabel('Sum of Squared Errors (SSE)', fontsize=12)
+            plt.title('Elbow Method for Optimal K', fontsize=14, fontweight='bold')
+            plt.grid(True, alpha=0.3)
+            plt.xticks(ks)
+            
+            if self.optimal_k and self.optimal_k in self.elbow_scores:
+                plt.axvline(x=self.optimal_k, color='r', linestyle='--', 
+                           label=f'Optimal K={self.optimal_k}')
+                plt.legend()
+            
+            if save_path is None:
+                save_path = os.path.join(FIGURES_DIR, 'elbow_method.png')
+            
+            return safe_save_figure(save_path)
+            
+        except Exception as e:
+            print(f"警告: 绘制手肘法图时出错: {e}")
+            traceback.print_exc()
+            return False
     
-    def plot_silhouette_scores(self, save_path: Optional[str] = None) -> None:
+    def plot_silhouette_scores(self, save_path: Optional[str] = None) -> bool:
         """
-        绘制轮廓系数图
+        绘制轮廓系数图（带安全处理）
         
         参数:
             save_path: 保存路径，为None则使用默认路径
+            
+        返回:
+            是否绘制成功
         """
         if not self.silhouette_scores:
-            raise ValueError("请先调用calculate_silhouette_scores方法")
+            print("警告: 请先调用calculate_silhouette_scores方法")
+            return False
         
-        ks = sorted(self.silhouette_scores.keys())
-        scores = [self.silhouette_scores[k] for k in ks]
+        if not MATPLOTLIB_AVAILABLE or plt is None:
+            print("提示: Matplotlib不可用，跳过轮廓系数图绘制")
+            return False
         
-        plt.figure(figsize=PLOT_CONFIG['figure_size'], dpi=PLOT_CONFIG['dpi'])
-        plt.bar(ks, scores, color='steelblue', alpha=0.7)
-        plt.xlabel('聚类数 (K)', fontsize=12)
-        plt.ylabel('轮廓系数', fontsize=12)
-        plt.title('轮廓系数确定最优聚类数', fontsize=14, fontweight='bold')
-        plt.grid(True, alpha=0.3, axis='y')
-        plt.xticks(ks)
-        plt.axhline(y=0, color='gray', linestyle='-', linewidth=0.5)
-        
-        if self.optimal_k and self.optimal_k in self.silhouette_scores:
-            plt.axvline(x=self.optimal_k, color='r', linestyle='--',
-                       label=f'最优K={self.optimal_k}')
-            plt.legend()
-        
-        if save_path is None:
-            save_path = os.path.join(FIGURES_DIR, 'silhouette_scores.png')
-        
-        plt.savefig(save_path, bbox_inches='tight', dpi=PLOT_CONFIG['dpi'])
-        plt.close()
-        
-        print(f"轮廓系数图已保存至: {save_path}")
+        try:
+            ks = sorted(self.silhouette_scores.keys())
+            scores = [self.silhouette_scores[k] for k in ks]
+            
+            plt.figure(figsize=PLOT_CONFIG['figure_size'], dpi=PLOT_CONFIG['dpi'])
+            plt.bar(ks, scores, color='steelblue', alpha=0.7)
+            plt.xlabel('Number of Clusters (K)', fontsize=12)
+            plt.ylabel('Silhouette Score', fontsize=12)
+            plt.title('Silhouette Scores for Optimal K', fontsize=14, fontweight='bold')
+            plt.grid(True, alpha=0.3, axis='y')
+            plt.xticks(ks)
+            plt.axhline(y=0, color='gray', linestyle='-', linewidth=0.5)
+            
+            if self.optimal_k and self.optimal_k in self.silhouette_scores:
+                plt.axvline(x=self.optimal_k, color='r', linestyle='--',
+                           label=f'Optimal K={self.optimal_k}')
+                plt.legend()
+            
+            if save_path is None:
+                save_path = os.path.join(FIGURES_DIR, 'silhouette_scores.png')
+            
+            return safe_save_figure(save_path)
+            
+        except Exception as e:
+            print(f"警告: 绘制轮廓系数图时出错: {e}")
+            traceback.print_exc()
+            return False
     
     def get_optimization_report(self) -> str:
         """
