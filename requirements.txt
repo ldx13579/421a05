@@ -9,6 +9,9 @@ scikit-learn>=1.0.0
 # 可视化
 matplotlib>=3.5.0
 
+# Web可视化看板
+flask>=2.0.0
+
 # 可选：Jupyter支持（用于交互式分析）
 jupyter>=1.0.0
 ipython>=7.0.0
