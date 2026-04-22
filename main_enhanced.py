@@ -2,6 +2,13 @@
 """
 客户分类系统增强版主程序
 集成流失预测、DBSCAN聚类和Web可视化看板
+
+更新内容（修复版）：
+1. 配置化列名映射，支持自定义列名
+2. 列名自动推断功能
+3. 多种缺失值处理策略（drop, error, mean, median, mode）
+4. 详细记录数据变化，让用户知道发生了什么
+5. 聚类前不再自动用平均值填充，提供多种策略选项
 """
 
 import os
@@ -19,7 +26,9 @@ sys.path.insert(0, PROJECT_ROOT)
 try:
     from src.config import (
         RAW_DATA_DIR, PROCESSED_DATA_DIR, RESULTS_DIR,
-        MATPLOTLIB_AVAILABLE, FIGURES_DIR
+        MATPLOTLIB_AVAILABLE, FIGURES_DIR,
+        DEFAULT_COLUMN_MAPPING, COLUMN_INFERENCE_RULES, MISSING_VALUE_STRATEGY,
+        infer_column_mapping, validate_required_columns, handle_missing_values
     )
     from src.preprocessing import DataLoader, DataCleaner, OutlierDetector
     from src.rfm import RFMCalculator, FeatureScaler, EntropyWeight
@@ -100,10 +109,42 @@ def safe_save_dataframe(df: pd.DataFrame, file_path: str,
 
 
 class EnhancedCustomerClassificationSystem:
-    """增强版客户分类系统主类"""
+    """增强版客户分类系统主类（修复版）
     
-    def __init__(self, n_customers: int = 1000, random_state: int = 42):
-        """初始化增强版客户分类系统"""
+    修复内容：
+    1. 配置化列名映射，支持自定义列名
+    2. 列名自动推断功能
+    3. 多种缺失值处理策略
+    4. 详细记录数据变化
+    """
+    
+    def __init__(self, 
+                 n_customers: int = 1000, 
+                 random_state: int = 42,
+                 custom_column_mapping: Optional[Dict[str, str]] = None,
+                 missing_value_strategy: Optional[Dict[str, str]] = None):
+        """
+        初始化增强版客户分类系统（修复版）
+        
+        参数:
+            n_customers: 生成的客户数量
+            random_state: 随机种子
+            custom_column_mapping: 自定义列名映射，例如：
+                {
+                    'customer_id': 'cust_id',
+                    'date': 'purchase_date',
+                    'amount': 'total_amount',
+                    'frequency': 'purchase_count'
+                }
+            missing_value_strategy: 缺失值处理策略，例如：
+                {
+                    'preprocessing': 'drop',
+                    'clustering': 'error',
+                    'rfm_calculation': 'drop',
+                    'churn_prediction': 'drop'
+                }
+                可用策略: 'drop', 'error', 'mean', 'median', 'mode', 'forward', 'backward'
+        """
         if not validate_positive_int(n_customers, "客户数量", 10):
             print("警告: 客户数量无效，使用默认值1000")
             n_customers = 1000
@@ -114,6 +155,16 @@ class EnhancedCustomerClassificationSystem:
         
         self.n_customers = n_customers
         self.random_state = random_state
+        
+        self.column_mapping = DEFAULT_COLUMN_MAPPING.copy()
+        if custom_column_mapping:
+            self.column_mapping.update(custom_column_mapping)
+            print(f"\n应用自定义列名映射: {custom_column_mapping}")
+        
+        self.missing_value_strategy = MISSING_VALUE_STRATEGY.copy()
+        if missing_value_strategy:
+            self.missing_value_strategy.update(missing_value_strategy)
+            print(f"\n应用自定义缺失值处理策略: {missing_value_strategy}")
         
         self.raw_data: Optional[pd.DataFrame] = None
         self.cleaned_data: Optional[pd.DataFrame] = None
@@ -137,12 +188,151 @@ class EnhancedCustomerClassificationSystem:
         self._success_count = 0
         self._error_count = 0
         
+        self._data_tracking: Dict[str, Dict[str, Any]] = {}
+        
         print("=" * 60)
-        print("增强版客户分类系统初始化完成")
+        print("增强版客户分类系统初始化完成（修复版）")
         print(f"生成客户数量: {n_customers}")
         print(f"随机种子: {random_state}")
         print(f"Matplotlib可用: {MATPLOTLIB_AVAILABLE}")
+        print("\n当前列名映射:")
+        for field_type, col_name in self.column_mapping.items():
+            print(f"  {field_type}: '{col_name}'")
+        print("\n当前缺失值处理策略:")
+        for step, strategy in self.missing_value_strategy.items():
+            print(f"  {step}: '{strategy}'")
         print("=" * 60)
+    
+    def _track_data_change(self, 
+                          step_name: str, 
+                          original_data: pd.DataFrame,
+                          processed_data: pd.DataFrame,
+                          reason: str = ""):
+        """
+        追踪数据变化，让用户知道发生了什么
+        
+        参数:
+            step_name: 步骤名称
+            original_data: 原始数据
+            processed_data: 处理后数据
+            reason: 变化原因
+        """
+        original_count = len(original_data)
+        processed_count = len(processed_data)
+        change_count = original_count - processed_count
+        
+        original_missing = int(original_data.isnull().sum().sum())
+        processed_missing = int(processed_data.isnull().sum().sum())
+        
+        tracking_info = {
+            '步骤': step_name,
+            '原始行数': original_count,
+            '处理后行数': processed_count,
+            '行数变化': change_count,
+            '原始缺失值总数': original_missing,
+            '处理后缺失值总数': processed_missing,
+            '缺失值变化': processed_missing - original_missing,
+            '变化原因': reason
+        }
+        
+        self._data_tracking[step_name] = tracking_info
+        
+        if change_count != 0 or processed_missing != original_missing:
+            print(f"\n⚠️ 数据变化追踪 [{step_name}]:")
+            if change_count > 0:
+                print(f"  - 删除了 {change_count} 行数据")
+            elif change_count < 0:
+                print(f"  - 增加了 {abs(change_count)} 行数据（异常）")
+            
+            if processed_missing < original_missing:
+                print(f"  - 减少了 {original_missing - processed_missing} 个缺失值")
+            elif processed_missing > original_missing:
+                print(f"  - 增加了 {processed_missing - original_missing} 个缺失值（异常）")
+            
+            if reason:
+                print(f"  - 原因: {reason}")
+    
+    def _get_column_name(self, field_type: str) -> str:
+        """
+        获取指定字段类型的列名
+        
+        参数:
+            field_type: 字段类型，如 'customer_id', 'date', 'amount', 'frequency'
+            
+        返回:
+            对应的列名
+        """
+        return self.column_mapping.get(field_type, field_type)
+    
+    def _infer_columns_from_data(self, dataframe: pd.DataFrame):
+        """
+        从数据中自动推断列名映射
+        
+        参数:
+            dataframe: 输入数据
+        """
+        print("\n" + "=" * 60)
+        print("自动推断列名映射")
+        print("=" * 60)
+        
+        inferred_mapping = infer_column_mapping(
+            dataframe,
+            custom_mapping={k: v for k, v in self.column_mapping.items() 
+                           if v != DEFAULT_COLUMN_MAPPING.get(k, v)},
+            verbose=True
+        )
+        
+        for field_type in ['customer_id', 'date', 'amount', 'frequency']:
+            if field_type in inferred_mapping:
+                self.column_mapping[field_type] = inferred_mapping[field_type]
+        
+        print("\n推断完成，最终列名映射:")
+        for field_type in ['customer_id', 'date', 'amount', 'frequency']:
+            col_name = self.column_mapping.get(field_type, 'N/A')
+            status = "✓ 存在" if col_name in dataframe.columns else "✗ 缺失"
+            print(f"  {field_type}: '{col_name}' {status}")
+    
+    def _validate_required_columns(self, dataframe: pd.DataFrame) -> bool:
+        """
+        验证必需的列是否存在
+        
+        参数:
+            dataframe: 输入数据
+            
+        返回:
+            是否通过验证
+        """
+        required_fields = ['customer_id', 'date', 'amount']
+        
+        is_valid, missing = validate_required_columns(
+            dataframe,
+            self.column_mapping,
+            required_fields
+        )
+        
+        if not is_valid:
+            print(f"\n❌ 错误: 缺少必需的列。")
+            print(f"  必需字段: {required_fields}")
+            print(f"  缺失字段: {missing}")
+            print(f"\n  当前列名映射:")
+            for field in required_fields:
+                col_name = self.column_mapping.get(field, 'N/A')
+                status = "✓ 存在" if col_name in dataframe.columns else "✗ 缺失"
+                print(f"    {field}: '{col_name}' {status}")
+            
+            print(f"\n  解决方案:")
+            print(f"    1. 检查数据文件是否包含必需的列")
+            print(f"    2. 使用 custom_column_mapping 参数指定正确的列名")
+            print(f"    3. 示例:")
+            print(f"       system = EnhancedCustomerClassificationSystem(")
+            print(f"           custom_column_mapping={{")
+            print(f"               'customer_id': '你的列名',")
+            print(f"               'date': '你的日期列',")
+            print(f"               'amount': '你的金额列'")
+            print(f"           }}")
+            print(f"       )")
+        
+        return is_valid
     
     def step1_data_loading(self) -> Optional[pd.DataFrame]:
         """步骤1: 数据加载"""
@@ -160,6 +350,12 @@ class EnhancedCustomerClassificationSystem:
             )
             
             if not validate_dataframe(self.raw_data, "原始数据"):
+                self._error_count += 1
+                return None
+            
+            self._infer_columns_from_data(self.raw_data)
+            
+            if not self._validate_required_columns(self.raw_data):
                 self._error_count += 1
                 return None
             
@@ -220,6 +416,13 @@ class EnhancedCustomerClassificationSystem:
                 self._error_count += 1
                 return None
             
+            self._track_data_change(
+                "数据清洗",
+                self.raw_data,
+                self.cleaned_data,
+                f"去重和缺失值处理（策略: {self.missing_value_strategy.get('preprocessing', 'drop')}）"
+            )
+            
             print(f"\n清洗统计:")
             print(f"  原始行数: {cleaning_stats.get('原始行数', 'N/A')}")
             print(f"  清洗后行数: {cleaning_stats.get('清洗后行数', 'N/A')}")
@@ -230,13 +433,20 @@ class EnhancedCustomerClassificationSystem:
             print("\n--- 异常值检测与剔除 ---")
             detector = OutlierDetector()
             
-            numeric_cols = ['TotalPurchaseAmount', 'PurchaseFrequency']
-            missing_cols = [col for col in numeric_cols if col not in self.cleaned_data.columns]
+            amount_col = self._get_column_name('amount')
+            freq_col = self._get_column_name('frequency')
             
-            if missing_cols:
-                print(f"警告: 缺少列用于异常值检测: {missing_cols}")
-                print("跳过异常值处理...")
+            numeric_cols = []
+            if amount_col in self.cleaned_data.columns:
+                numeric_cols.append(amount_col)
+            if freq_col in self.cleaned_data.columns:
+                numeric_cols.append(freq_col)
+            
+            if not numeric_cols:
+                print("警告: 没有找到数值列用于异常值检测，跳过异常值处理...")
             else:
+                print(f"使用列进行异常值检测: {numeric_cols}")
+                
                 try:
                     outliers_df = detector.detect_outliers(
                         self.cleaned_data,
@@ -254,6 +464,7 @@ class EnhancedCustomerClassificationSystem:
                         else:
                             print(f"  {key}: {value}")
                     
+                    before_outlier_removal = self.cleaned_data.copy()
                     self.cleaned_data, outlier_stats = detector.remove_outliers(
                         self.cleaned_data,
                         columns=numeric_cols,
@@ -264,6 +475,13 @@ class EnhancedCustomerClassificationSystem:
                     if not validate_dataframe(self.cleaned_data, "异常值处理后数据"):
                         self._error_count += 1
                         return None
+                    
+                    self._track_data_change(
+                        "异常值剔除",
+                        before_outlier_removal,
+                        self.cleaned_data,
+                        "使用IQR方法剔除异常值"
+                    )
                     
                     print(f"\n异常值处理后:")
                     print(f"  原始行数: {outlier_stats.get('原始行数', 'N/A')}")
@@ -297,20 +515,50 @@ class EnhancedCustomerClassificationSystem:
                 self._error_count += 1
                 return None
             
-            required_cols = ['CustomerID', 'LastPurchaseDate', 'TotalPurchaseAmount']
+            customer_id_col = self._get_column_name('customer_id')
+            date_col = self._get_column_name('date')
+            amount_col = self._get_column_name('amount')
+            frequency_col = self._get_column_name('frequency')
+            
+            required_cols = [customer_id_col, date_col, amount_col]
             if not validate_dataframe(self.cleaned_data, "预处理后数据", required_cols):
                 self._error_count += 1
                 return None
             
+            print(f"\n使用列名:")
+            print(f"  客户ID: '{customer_id_col}'")
+            print(f"  日期: '{date_col}'")
+            print(f"  金额: '{amount_col}'")
+            if frequency_col in self.cleaned_data.columns:
+                print(f"  频率: '{frequency_col}'")
+            
+            rfm_strategy = self.missing_value_strategy.get('rfm_calculation', 'drop')
+            print(f"\n缺失值处理策略: '{rfm_strategy}'")
+            
+            if rfm_strategy != 'drop' and self.cleaned_data.isnull().any().any():
+                print(f"\n⚠️ 警告: 数据中存在缺失值，策略为 '{rfm_strategy}'")
+                print("  建议: 使用 'drop' 策略删除包含缺失值的行，")
+                print("        或使用 'error' 策略在遇到缺失值时停止并提示")
+                
+                if rfm_strategy != 'error':
+                    self.cleaned_data, missing_stats = handle_missing_values(
+                        self.cleaned_data,
+                        strategy=rfm_strategy,
+                        verbose=True
+                    )
+            
             calculator = RFMCalculator()
             
             print("\n计算RFM特征...")
+            
+            freq_param = frequency_col if frequency_col in self.cleaned_data.columns else None
+            
             self.rfm_data = calculator.calculate_rfm(
                 self.cleaned_data,
-                customer_id_col='CustomerID',
-                date_col='LastPurchaseDate',
-                frequency_col='PurchaseFrequency',
-                amount_col='TotalPurchaseAmount'
+                customer_id_col=customer_id_col,
+                date_col=date_col,
+                frequency_col=freq_param,
+                amount_col=amount_col
             )
             
             if not validate_dataframe(self.rfm_data, "RFM特征数据", ['R', 'F', 'M']):
@@ -443,13 +691,44 @@ class EnhancedCustomerClassificationSystem:
             
             clustering_features = self.weighted_data[required_cols].copy()
             
+            clustering_strategy = self.missing_value_strategy.get('clustering', 'drop')
+            print(f"\n缺失值处理策略: '{clustering_strategy}'")
+            
             if clustering_features.isnull().any().any():
-                print("警告: 聚类特征包含缺失值，尝试使用dropna处理...")
-                clustering_features = clustering_features.dropna()
-                if clustering_features.empty:
-                    print("错误: 处理缺失值后数据为空")
+                total_missing = int(clustering_features.isnull().sum().sum())
+                print(f"\n⚠️ 警告: 聚类特征中存在 {total_missing} 个缺失值")
+                
+                if clustering_strategy == 'error':
+                    print(f"\n❌ 错误: 策略为 'error'，遇到缺失值时停止")
+                    print(f"  建议: 检查数据预处理步骤，或使用 'drop' 策略删除包含缺失值的行")
                     self._error_count += 1
                     return None
+                    
+                elif clustering_strategy == 'drop':
+                    print(f"  使用 'drop' 策略删除包含缺失值的行...")
+                    before_drop = clustering_features.copy()
+                    clustering_features = clustering_features.dropna()
+                    
+                    self._track_data_change(
+                        "聚类缺失值处理",
+                        before_drop,
+                        clustering_features,
+                        "删除包含缺失值的行（聚类前）"
+                    )
+                    
+                    if clustering_features.empty:
+                        print("❌ 错误: 删除缺失值后数据为空")
+                        self._error_count += 1
+                        return None
+                        
+                else:
+                    print(f"  使用 '{clustering_strategy}' 策略填充缺失值...")
+                    print("  ⚠️ 注意: 这可能会影响聚类结果的准确性")
+                    clustering_features, missing_stats = handle_missing_values(
+                        clustering_features,
+                        strategy=clustering_strategy,
+                        verbose=True
+                    )
             
             optimizer = ClusterOptimizer()
             
@@ -489,7 +768,7 @@ class EnhancedCustomerClassificationSystem:
             return None
     
     def step7_kmeans_clustering(self) -> Optional[pd.DataFrame]:
-        """步骤7: K-means聚类"""
+        """步骤7: K-means聚类（修复版）"""
         print("\n" + "=" * 60)
         print("步骤7: K-means聚类")
         print("=" * 60)
@@ -507,9 +786,43 @@ class EnhancedCustomerClassificationSystem:
             
             clustering_features = self.weighted_data[required_cols].copy()
             
+            clustering_strategy = self.missing_value_strategy.get('clustering', 'drop')
+            print(f"\n缺失值处理策略: '{clustering_strategy}'")
+            
             if clustering_features.isnull().any().any():
-                print("警告: 聚类特征包含缺失值")
-                clustering_features = clustering_features.fillna(clustering_features.mean())
+                total_missing = int(clustering_features.isnull().sum().sum())
+                print(f"\n⚠️ 警告: 聚类特征中存在 {total_missing} 个缺失值")
+                
+                if clustering_strategy == 'error':
+                    print(f"\n❌ 错误: 策略为 'error'，遇到缺失值时停止")
+                    print(f"  建议: 检查数据预处理步骤，或使用 'drop' 策略删除包含缺失值的行")
+                    self._error_count += 1
+                    return None
+                    
+                elif clustering_strategy == 'drop':
+                    print(f"  使用 'drop' 策略删除包含缺失值的行...")
+                    before_drop = clustering_features.copy()
+                    clustering_features = clustering_features.dropna()
+                    
+                    if len(self.weighted_data) != len(clustering_features):
+                        removed_indices = self.weighted_data.index.difference(clustering_features.index)
+                        self.rfm_data = self.rfm_data.drop(removed_indices).reset_index(drop=True)
+                        self.weighted_data = self.weighted_data.drop(removed_indices).reset_index(drop=True)
+                    
+                    if clustering_features.empty:
+                        print("❌ 错误: 删除缺失值后数据为空")
+                        self._error_count += 1
+                        return None
+                        
+                else:
+                    print(f"  使用 '{clustering_strategy}' 策略填充缺失值...")
+                    print("  ⚠️ 注意: 这可能会影响聚类结果的准确性")
+                    print("  建议: 使用 'drop' 策略删除包含缺失值的行")
+                    clustering_features, missing_stats = handle_missing_values(
+                        clustering_features,
+                        strategy=clustering_strategy,
+                        verbose=True
+                    )
             
             print(f"\n执行K-means聚类 (K={self.optimal_k})...")
             kmeans = KMeansClustering()
@@ -579,6 +892,16 @@ class EnhancedCustomerClassificationSystem:
             dbscan = DBSCANClustering()
             
             clustering_features = self.rfm_data[['R', 'F', 'M']].copy()
+            
+            if clustering_features.isnull().any().any():
+                print(f"\n⚠️ 警告: DBSCAN特征中存在缺失值")
+                print("  使用 'drop' 策略删除包含缺失值的行...")
+                clustering_features = clustering_features.dropna()
+                
+                if clustering_features.empty:
+                    print("❌ 错误: 删除缺失值后数据为空")
+                    self._error_count += 1
+                    return None
             
             print("\n自动确定最优eps参数...")
             optimal_eps = dbscan.find_optimal_eps(clustering_features, n_neighbors=5)
@@ -671,9 +994,20 @@ class EnhancedCustomerClassificationSystem:
             churn_predictor = ChurnPredictor()
             
             print("\n计算购买间隔统计...")
+            
+            customer_id_col = None
+            for col in analysis_data.columns:
+                if 'id' in col.lower() or 'customer' in col.lower():
+                    customer_id_col = col
+                    break
+            
+            if customer_id_col is None:
+                customer_id_col = analysis_data.columns[0]
+                print(f"警告: 未找到客户ID列，使用第一列 '{customer_id_col}'")
+            
             interval_data = churn_predictor.calculate_purchase_intervals(
                 analysis_data,
-                customer_id_col='CustomerID' if 'CustomerID' in analysis_data.columns else analysis_data.columns[0]
+                customer_id_col=customer_id_col
             )
             
             print("\n计算流失概率...")
@@ -810,6 +1144,43 @@ class EnhancedCustomerClassificationSystem:
             self._error_count += 1
             return None
     
+    def get_data_tracking_report(self) -> str:
+        """
+        获取数据追踪报告
+        
+        返回:
+            数据追踪报告字符串
+        """
+        if not self._data_tracking:
+            return "暂无数据追踪记录"
+        
+        report = ["\n" + "=" * 60, "数据变化追踪报告", "=" * 60]
+        
+        total_rows_removed = 0
+        total_missing_changed = 0
+        
+        for step_name, info in self._data_tracking.items():
+            report.append(f"\n--- {step_name} ---")
+            report.append(f"  原始行数: {info['原始行数']}")
+            report.append(f"  处理后行数: {info['处理后行数']}")
+            report.append(f"  行数变化: {info['行数变化']}")
+            report.append(f"  原始缺失值: {info['原始缺失值总数']}")
+            report.append(f"  处理后缺失值: {info['处理后缺失值总数']}")
+            report.append(f"  缺失值变化: {info['缺失值变化']}")
+            
+            if info['变化原因']:
+                report.append(f"  变化原因: {info['变化原因']}")
+            
+            total_rows_removed += max(0, info['行数变化'])
+            total_missing_changed += info['缺失值变化']
+        
+        report.append(f"\n" + "-" * 60)
+        report.append("汇总:")
+        report.append(f"  总删除行数: {total_rows_removed}")
+        report.append(f"  总缺失值变化: {total_missing_changed}")
+        
+        return "\n".join(report)
+    
     def run_full_pipeline(self, 
                          enable_dbscan: bool = True,
                          enable_churn: bool = True) -> Optional[pd.DataFrame]:
@@ -824,12 +1195,16 @@ class EnhancedCustomerClassificationSystem:
             带价值标签的最终数据，失败返回None
         """
         print("\n" + "#" * 60)
-        print("#      增强版客户分类系统 - 完整流程执行")
+        print("#      增强版客户分类系统 - 完整流程执行（修复版）")
         print("#" * 60)
         print(f"\n功能配置:")
         print(f"  - K-means聚类: 启用")
         print(f"  - DBSCAN聚类: {'启用' if enable_dbscan else '禁用'}")
         print(f"  - 流失预测: {'启用' if enable_churn else '禁用'}")
+        
+        print(f"\n当前配置:")
+        print(f"  列名映射: {self.column_mapping}")
+        print(f"  缺失值处理策略: {self.missing_value_strategy}")
         
         start_time = datetime.now()
         
@@ -882,6 +1257,8 @@ class EnhancedCustomerClassificationSystem:
         if self._error_count > 0:
             print(f"\n警告: 有 {self._error_count} 个步骤执行失败，结果可能不完整")
         
+        print(self.get_data_tracking_report())
+        
         print("\n" + "=" * 60)
         print("最终客户分类统计:")
         print("=" * 60)
@@ -927,7 +1304,7 @@ class EnhancedCustomerClassificationSystem:
 def main():
     """主函数"""
     parser = argparse.ArgumentParser(
-        description='增强版客户分类系统 - 基于RFM模型和K-means/DBSCAN聚类算法',
+        description='增强版客户分类系统 - 基于RFM模型和K-means/DBSCAN聚类算法（修复版）',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 示例用法:
@@ -935,7 +1312,18 @@ def main():
   python main_enhanced.py --n-customers 2000       # 指定生成2000个客户
   python main_enhanced.py --no-dbscan              # 禁用DBSCAN聚类
   python main_enhanced.py --no-churn               # 禁用流失预测
+  python main_enhanced.py --clustering-strategy error  # 聚类时遇到缺失值报错
+  python main_enhanced.py --customer-id-col cust_id --date-col purchase_date --amount-col total_amount
   python run_dashboard.py                           # 启动Web可视化看板
+
+缺失值处理策略说明:
+  - 'drop': 删除包含缺失值的行（推荐）
+  - 'error': 遇到缺失值时抛出错误，不自动处理
+  - 'mean': 用平均值填充（仅数值列）
+  - 'median': 用中位数填充（仅数值列）
+  - 'mode': 用众数填充
+  - 'forward': 向前填充
+  - 'backward': 向后填充
         '''
     )
     
@@ -950,6 +1338,28 @@ def main():
     parser.add_argument('--dashboard', action='store_true',
                        help='启动Web可视化看板')
     
+    parser.add_argument('--customer-id-col', type=str, default=None,
+                       help='自定义客户ID列名')
+    parser.add_argument('--date-col', type=str, default=None,
+                       help='自定义日期列名')
+    parser.add_argument('--amount-col', type=str, default=None,
+                       help='自定义金额列名')
+    parser.add_argument('--frequency-col', type=str, default=None,
+                       help='自定义频率列名')
+    
+    parser.add_argument('--preprocessing-strategy', type=str, default='drop',
+                       choices=['drop', 'error', 'mean', 'median', 'mode', 'forward', 'backward'],
+                       help='数据预处理阶段缺失值处理策略 (默认: drop)')
+    parser.add_argument('--clustering-strategy', type=str, default='drop',
+                       choices=['drop', 'error', 'mean', 'median', 'mode', 'forward', 'backward'],
+                       help='聚类阶段缺失值处理策略 (默认: drop)')
+    parser.add_argument('--rfm-strategy', type=str, default='drop',
+                       choices=['drop', 'error', 'mean', 'median', 'mode', 'forward', 'backward'],
+                       help='RFM计算阶段缺失值处理策略 (默认: drop)')
+    parser.add_argument('--churn-strategy', type=str, default='drop',
+                       choices=['drop', 'error', 'mean', 'median', 'mode', 'forward', 'backward'],
+                       help='流失预测阶段缺失值处理策略 (默认: drop)')
+    
     args = parser.parse_args()
     
     if args.dashboard:
@@ -959,25 +1369,55 @@ def main():
         return
     
     print("\n" + "=" * 60)
-    print("    增强版客户分类系统")
+    print("    增强版客户分类系统（修复版）")
     print("    基于RFM模型和K-means/DBSCAN聚类算法")
     print("=" * 60)
     print("\n系统功能:")
     print("  1. 数据读取与预处理（增强版，自动识别受保护列）")
-    print("  2. RFM模型特征计算")
-    print("  3. 特征标准化与熵权法加权")
-    print("  4. 手肘法与轮廓系数确定最优聚类数")
-    print("  5. K-means聚类算法")
-    print("  6. DBSCAN聚类算法（自动识别噪声和高价值客户）")
-    print("  7. 客户流失预测与生命周期分析")
-    print("  8. 客户群特征分析与画像生成")
-    print("  9. Web可视化看板")
+    print("  2. 配置化列名映射，支持自定义列名")
+    print("  3. 列名自动推断功能")
+    print("  4. 多种缺失值处理策略（不再自动用平均值填充）")
+    print("  5. 详细的数据变化追踪")
+    print("  6. RFM模型特征计算")
+    print("  7. 特征标准化与熵权法加权")
+    print("  8. 手肘法与轮廓系数确定最优聚类数")
+    print("  9. K-means聚类算法")
+    print("  10. DBSCAN聚类算法（自动识别噪声和高价值客户）")
+    print("  11. 客户流失预测与生命周期分析")
+    print("  12. 客户群特征分析与画像生成")
+    print("  13. Web可视化看板")
+    
+    custom_column_mapping = {}
+    if args.customer_id_col:
+        custom_column_mapping['customer_id'] = args.customer_id_col
+    if args.date_col:
+        custom_column_mapping['date'] = args.date_col
+    if args.amount_col:
+        custom_column_mapping['amount'] = args.amount_col
+    if args.frequency_col:
+        custom_column_mapping['frequency'] = args.frequency_col
+    
+    custom_missing_strategy = {
+        'preprocessing': args.preprocessing_strategy,
+        'clustering': args.clustering_strategy,
+        'rfm_calculation': args.rfm_strategy,
+        'churn_prediction': args.churn_strategy,
+    }
     
     print(f"\n配置参数:")
     print(f"  客户数量: {args.n_customers}")
     print(f"  随机种子: {args.random_state}")
     print(f"  DBSCAN聚类: {'禁用' if args.no_dbscan else '启用'}")
     print(f"  流失预测: {'禁用' if args.no_churn else '启用'}")
+    
+    if custom_column_mapping:
+        print(f"\n自定义列名映射:")
+        for field_type, col_name in custom_column_mapping.items():
+            print(f"  {field_type}: '{col_name}'")
+    
+    print(f"\n缺失值处理策略:")
+    for step, strategy in custom_missing_strategy.items():
+        print(f"  {step}: '{strategy}'")
     
     print("\n" + "=" * 60)
     print("开始执行客户分类流程...")
@@ -986,7 +1426,9 @@ def main():
     try:
         system = EnhancedCustomerClassificationSystem(
             n_customers=args.n_customers,
-            random_state=args.random_state
+            random_state=args.random_state,
+            custom_column_mapping=custom_column_mapping if custom_column_mapping else None,
+            missing_value_strategy=custom_missing_strategy
         )
         
         result = system.run_full_pipeline(
