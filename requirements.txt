@@ -1,0 +1,17 @@
+# 数据处理
+pandas>=1.5.0
+numpy>=1.21.0
+openpyxl>=3.0.0
+
+# 机器学习
+scikit-learn>=1.0.0
+
+# 可视化
+matplotlib>=3.5.0
+
+# Web可视化看板
+flask>=2.0.0
+
+# 可选：Jupyter支持（用于交互式分析）
+jupyter>=1.0.0
+ipython>=7.0.0
